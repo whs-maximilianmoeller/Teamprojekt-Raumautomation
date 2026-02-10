@@ -377,6 +377,64 @@
             color: var(--neon-pink);
         }
 
+        /* HEATER INDICATOR */
+        .heater-panel {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 5px;
+            text-align: center;
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            transition: all 0.3s;
+        }
+
+        .heater-status {
+            font-size: 16px;
+            font-weight: 700;
+            color: #444;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+        }
+
+        .heater-icon {
+            width: 15px;
+            height: 15px;
+            border-radius: 50%;
+            background: #333;
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.5);
+            transition: all 0.3s;
+        }
+
+        .heater-active .heater-status {
+            color: #ff3d00;
+            text-shadow: 0 0 10px rgba(255, 61, 0, 0.5);
+        }
+
+        .heater-active .heater-icon {
+            background: #ff3d00;
+            box-shadow: 0 0 15px #ff3d00;
+            animation: pulse-red 1s infinite;
+        }
+
+        @keyframes pulse-red {
+            0% {
+                opacity: 0.7;
+                box-shadow: 0 0 5px #ff3d00;
+            }
+
+            50% {
+                opacity: 1;
+                box-shadow: 0 0 20px #ff3d00;
+            }
+
+            100% {
+                opacity: 0.7;
+                box-shadow: 0 0 5px #ff3d00;
+            }
+        }
+
         /* SCROLLBAR */
         ::-webkit-scrollbar {
             width: 5px;
@@ -511,6 +569,14 @@
                 <span class="label">SYSTEM STATUS</span>
                 <div id="status-text" style="font-size: 14px; color: var(--neon-green)">BEREIT</div>
             </div>
+
+            <!-- HEATER INDICATOR -->
+            <div class="heater-panel" id="heater-panel">
+                <div class="heater-status">
+                    <div class="heater-icon"></div>
+                    <span id="heater-text">HEIZUNG AUS</span>
+                </div>
+            </div>
         </div>
 
         <!-- CHART -->
@@ -527,56 +593,57 @@
     </main>
 
     <script>
-        // --- CONFIG & STATE ---
-        let isConnected = false;
-        let currentSubMode = 'PWM'; // PWM, TEMP, HUM
+        // --- KONFIGURATION & STATUS ---
+        let isConnected = false;     // Speichert, ob wir aktuell Daten vom Arduino empfangen
+        let currentSubMode = 'PWM';  // Aktueller Untermodus für Manuelle Steuerung: PWM, TEMP oder HUM
 
-        // --- CHART SETUP ---
+        // --- CHART SETUP (Diagramm) ---
+        // Wir nutzen Chart.js für die Visualisierung des Temperaturverlaufs
         const ctx = document.getElementById('tempChart').getContext('2d');
         const tempChart = new Chart(ctx, {
-            type: 'line',
+            type: 'line', // Linien-Diagramm
             data: {
-                labels: [],
+                labels: [], // Hier kommen die Zeitstempel rein
                 datasets: [
                     {
                         label: 'Temperatur (°C)',
-                        data: [],
-                        borderColor: '#ff3d00', // RED/ORANGE
+                        data: [], // Hier kommen die Temperaturwerte rein
+                        borderColor: '#ff3d00', // Rot/Orange
                         backgroundColor: 'rgba(255, 61, 0, 0.1)',
                         borderWidth: 2,
-                        tension: 0.4,
+                        tension: 0.4, // Kurvenglättung
                         pointRadius: 0,
                         fill: false,
-                        yAxisID: 'y'
+                        yAxisID: 'y' // Linke Y-Achse
                     },
                     {
                         label: 'Feuchtigkeit (%)',
                         data: [],
-                        borderColor: '#00f3ff', // CYAN 
+                        borderColor: '#00f3ff', // Cyan 
                         backgroundColor: 'rgba(0, 243, 255, 0.1)',
                         borderWidth: 2,
                         tension: 0.4,
                         pointRadius: 0,
                         fill: false,
-                        yAxisID: 'y1'
+                        yAxisID: 'y1' // Rechte Y-Achse
                     },
                     {
-                        label: 'Lüfter (%)', // PWM scaled to %
+                        label: 'Lüfter (%)', // Lüftergeschwindigkeit
                         data: [],
-                        borderColor: '#bc13fe', // PURPLE
+                        borderColor: '#bc13fe', // Lila
                         backgroundColor: 'rgba(188, 19, 254, 0.1)',
                         borderWidth: 2,
                         tension: 0.4,
                         pointRadius: 0,
                         fill: true,
-                        yAxisID: 'y1' // Share right axis with Humidity
+                        yAxisID: 'y1' // Auch rechte Y-Achse
                     }
                 ]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                animation: { duration: 0 },
+                animation: { duration: 0 }, // Animation aus für Performance bei Live-Daten
                 interaction: {
                     mode: 'index',
                     intersect: false,
@@ -587,7 +654,7 @@
                         grid: { display: false },
                         ticks: {
                             color: '#6c7a89',
-                            maxTicksLimit: 6 // Show approx 1 per minute
+                            maxTicksLimit: 6 // Zeige nur ca. 6 Zeitstempel an
                         }
                     },
                     y: {
@@ -620,7 +687,8 @@
             }
         });
 
-        // --- UI ELEMENTS ---
+        // --- UI ELEMENTE REFERENZIEREN ---
+        // Wir holen uns Referenzen auf die HTML-Elemente, um sie später zu verändern
         const connectBtn = document.getElementById('connect-btn');
         const logConsole = document.getElementById('log-console');
         const tempVal = document.getElementById('temp-val');
@@ -628,10 +696,11 @@
         const tempMeter = document.getElementById('temp-meter');
         const humMeter = document.getElementById('hum-meter');
 
-        // NEW Fan Element
+        // Lüfter Elemente
         const fanVal = document.getElementById('fan-val');
         const fanMeter = document.getElementById('fan-meter');
 
+        // Steuerungselemente
         const modeToggle = document.getElementById('mode-toggle');
         const manualControls = document.getElementById('manual-controls');
 
@@ -640,39 +709,54 @@
         const targetUnitDisplay = document.getElementById('target-unit');
         const targetLabel = document.getElementById('target-label');
 
+        // Heizungs Elemente
+        const heaterPanel = document.getElementById('heater-panel');
+        const heaterText = document.getElementById('heater-text');
+
+        // Status Elemente
         const statusText = document.getElementById('status-text');
         const labelAuto = document.getElementById('label-auto');
         const labelManual = document.getElementById('label-manual');
 
         const modeBtns = document.querySelectorAll('.mode-btn');
 
-        // Meter Circle
+        // --- GAUGE (Kreisanzeige) SETUP ---
+        // Der Umfang des Kreises für die Animation
         const CIRCUMFERENCE = 628;
         [tempMeter, humMeter, fanMeter].forEach(m => {
             m.style.strokeDasharray = `${CIRCUMFERENCE} ${CIRCUMFERENCE}`;
-            m.style.strokeDashoffset = CIRCUMFERENCE;
+            m.style.strokeDashoffset = CIRCUMFERENCE; // Initial leer
         });
 
-        // --- EVENT LISTENERS ---
+        // --- EVENT LISTENER (Benutzerinterraktion) ---
+
+        // Modus Umschalter (Auto/Manuell)
         modeToggle.addEventListener('change', () => {
             const isManual = modeToggle.checked;
-            updateControlUI(isManual);
-            sendCommand();
+            updateControlUI(isManual); // UI anpassen
+            sendCommand(); // Befehl an Server senden
         });
 
+        // Slider bewegt (Live-Update des Wertes)
         targetSlider.addEventListener('input', () => {
             targetValDisplay.textContent = targetSlider.value;
         });
 
+        // Slider losgelassen (Befehl senden)
         targetSlider.addEventListener('change', () => {
             sendCommand();
         });
 
 
+        /**
+         * setSubMode(mode)
+         * Ändert den manuellen Untermodus (PWM, TEMP, HUM).
+         * Passt Slider-Beschriftungen und Skalen an.
+         */
         function setSubMode(mode) {
             currentSubMode = mode;
 
-            // Visual Active State
+            // Buttons visuell umschalten
             modeBtns.forEach(btn => {
                 btn.classList.remove('active');
             });
@@ -681,10 +765,10 @@
             if (mode === 'TEMP') modeBtns[1].classList.add('active');
             if (mode === 'HUM') modeBtns[2].classList.add('active');
 
-            // Update Slider Params
+            // Slider Konfiguration anpassen
             if (mode === 'PWM') {
                 targetLabel.textContent = "LÜFTER LEISTUNG";
-                targetSlider.min = 0; targetSlider.max = 100; // Percent
+                targetSlider.min = 0; targetSlider.max = 100; // Prozent
                 targetSlider.value = 0;
                 targetUnitDisplay.textContent = "%";
             } else if (mode === 'TEMP') {
@@ -700,31 +784,40 @@
             }
 
             targetValDisplay.textContent = targetSlider.value;
-            sendCommand();
+            sendCommand(); // neuen Modus an Arduino senden
         }
 
+        /**
+         * updateControlUI(isManual)
+         * Aktiviert oder deaktiviert die manuellen Steuerelemente visuell.
+         */
         function updateControlUI(isManual) {
             if (isManual) {
                 manualControls.style.opacity = '1';
-                manualControls.style.pointerEvents = 'all';
+                manualControls.style.pointerEvents = 'all'; // Klickbar
                 labelManual.style.color = 'var(--neon-pink)';
                 labelAuto.style.color = '#666';
             } else {
                 manualControls.style.opacity = '0.5';
-                manualControls.style.pointerEvents = 'none';
+                manualControls.style.pointerEvents = 'none'; // Nicht klickbar
                 labelManual.style.color = '#666';
                 labelAuto.style.color = 'var(--neon-blue)';
             }
         }
 
-        // --- API COMMUNICATION ---
+        // --- API KOMMUNIKATION ---
 
+        /**
+         * fetchLive()
+         * Holt periodisch die aktuellen Daten vom Server (/api/live).
+         * Aktualisiert die UI (Gauges, Text, Status).
+         */
         async function fetchLive() {
             try {
                 const res = await fetch('/api/live');
                 const data = await res.json();
 
-                // Connection Status
+                // Verbindungsstatus prüfen
                 if (data.connected !== isConnected) {
                     isConnected = data.connected;
                     if (isConnected) {
@@ -737,41 +830,133 @@
                     }
                 }
 
+                // Werte aktualisieren (Temperatur)
                 if (data.temp !== undefined) {
                     tempVal.innerText = data.temp.toFixed(1);
                     setGauge(tempMeter, data.temp, 0, 50);
+
+                    // Farb-Logik für Temperatur
+                    // < 20: Blau (zu kalt)
+                    // 20-22: Grün (Ideal)
+                    // > 22: Rot (zu warm)
+                    if (data.temp < 20.0) {
+                        tempMeter.style.stroke = "#00f3ff"; // Blau
+                    } else if (data.temp <= 22.0) {
+                        tempMeter.style.stroke = "#0aff0a"; // Grün
+                    } else {
+                        tempMeter.style.stroke = "#ff3d00"; // Rot
+                    }
                 }
+                // Werte aktualisieren (Feuchte)
                 if (data.hum !== undefined) {
                     humVal.innerText = data.hum.toFixed(0);
                     setGauge(humMeter, data.hum, 0, 100);
                 }
+                // Werte aktualisieren (Lüfter PWM)
                 if (data.pwm !== undefined) {
-                    // Convert 0-255 to 0-100%
+                    // Konvertiere 0-255 zu 0-100%
                     let pct = Math.round((data.pwm / 255.0) * 100);
                     fanVal.innerText = pct;
                     setGauge(fanMeter, pct, 0, 100);
                 }
+                // System Status Text
                 if (data.mode) {
-                    let txt = "MODUS: " + data.mode.toUpperCase();
-                    if (data.sub && data.mode === "Manual") {
-                        txt += " [" + data.sub + "]";
+                    let txt = data.status ? data.status.toUpperCase() : "BEREIT";
+                    // Falls manuell, zeige Details
+                    if (data.mode === "Manual") {
+                        txt = "MANUELL";
+                        if (data.sub) txt += " [" + data.sub + "]";
+                    } else {
+                        // Modus + Status z.B. "AUTO: HEIZEN"
+                        txt = "AUTO: " + txt;
                     }
                     statusText.innerText = txt;
                 }
 
+                // Heizungs-Indikator Logik
+                if (data.heater === 1) {
+                    heaterPanel.classList.add('heater-active');
+                    heaterText.innerText = "HEIZUNG AKTIV";
+                } else {
+                    heaterPanel.classList.remove('heater-active');
+                    heaterText.innerText = "HEIZUNG AUS";
+                }
+
             } catch (err) {
                 // console.error("Poll Error", err);
-                // Silent fail on poll
+                // Leise Fehlerbehandlung bei Verbindungsproblemen
             }
         }
 
-        // fetchHistory kept as is...
+        // --- HELFER FUNKTIONEN ---
 
+        /**
+         * setGauge(meter, value, min, max)
+         * Berechnet den Füllstand des Kreis-Diagramms (SVG Stroke Dashoffset).
+         */
+        function setGauge(meter, value, min, max) {
+            let normalized = (value - min) / (max - min);
+            if (normalized < 0) normalized = 0;
+            if (normalized > 1) normalized = 1;
+
+            const offset = CIRCUMFERENCE - (normalized * CIRCUMFERENCE);
+            meter.style.strokeDashoffset = offset;
+        }
+
+        /**
+         * log(msg, type)
+         * Fügt eine Nachricht in das Log-Panel ein.
+         */
+        function log(msg, type) {
+            const div = document.createElement('div');
+            div.className = `log-entry ${type}`;
+            div.textContent = `> ${msg}`;
+            logConsole.prepend(div);
+            // Begrenze auf 50 Einträge
+            if (logConsole.children.length > 50) {
+                logConsole.removeChild(logConsole.lastChild);
+            }
+        }
+
+        /**
+         * fetchHistory()
+         * Holt historische Daten für den Graphen.
+         */
+        async function fetchHistory() {
+            try {
+                const res = await fetch('/api/history');
+                const data = await res.json();
+
+                // Chart updaten
+                const labels = data.map(d => {
+                    const date = new Date(d.timestamp);
+                    return date.toLocaleTimeString(); // Zeit als Label
+                });
+
+                const temps = data.map(d => d.temperature);
+                const hums = data.map(d => d.humidity);
+                const pwms = data.map(d => Math.round((d.pwm / 255) * 100)); // PWM in %
+
+                tempChart.data.labels = labels;
+                tempChart.data.datasets[0].data = temps;
+                tempChart.data.datasets[1].data = hums;
+                tempChart.data.datasets[2].data = pwms;
+                tempChart.update();
+
+            } catch (e) {
+                console.error("History fetch failed", e);
+            }
+        }
+
+        /**
+         * sendCommand()
+         * Baut das JSON-Kommando zusammen und sendet es an den Server.
+         */
         async function sendCommand() {
             const mode = modeToggle.checked ? "manual" : "auto";
             let val = parseFloat(targetSlider.value);
 
-            // Construct JSON
+            // JSON Objekt erstellen
             const cmd = {
                 mode: mode
             };
@@ -779,7 +964,7 @@
             if (mode === 'manual') {
                 cmd.sub = currentSubMode.toLowerCase();
 
-                // If PWM mode, convert % back to 0-255
+                // Wenn PWM Modus, rechne % wieder in 0-255 um
                 if (cmd.sub === 'pwm') {
                     cmd.val = Math.round((val / 100.0) * 255);
                 } else {
@@ -799,132 +984,12 @@
             }
         }
 
-        // --- HELPERS ---
-        function setGauge(element, value, min, max) {
-            let v = Math.max(min, Math.min(max, value));
-            let percent = (v - min) / (max - min);
-            const offset = CIRCUMFERENCE - (percent * CIRCUMFERENCE);
-            element.style.strokeDashoffset = offset;
+        // --- STARTUP ---
+        // Loops starten
+        setInterval(fetchLive, 1000);   // Jede Sekunde Live-Daten holen
+        setInterval(fetchHistory, 5000);// Alle 5 Sekunden den Graphen updaten
 
-            if (element.id === 'temp-meter') {
-                if (v > 30) element.style.stroke = '#ff0055';
-                else if (v < 20) element.style.stroke = '#00f3ff';
-                else element.style.stroke = '#0aff0a';
-            }
-        }
-
-        function log(msg, type) {
-            const div = document.createElement('div');
-            div.className = `log-entry ${type}`;
-            div.textContent = `> ${msg}`;
-            logConsole.appendChild(div);
-            logConsole.scrollTop = logConsole.scrollHeight;
-        }
-
-        function toggleConnect() {
-            // No-op or maybe re-trigger check
-            log("Verbindung wird automatisch vom Server verwaltet.", "sys");
-        }
-
-        async function fetchHistory() {
-            try {
-                const res = await fetch('/api/history');
-                const history = await res.json();
-
-                // History is strictly ordered by DB (oldest first due to server.py reverse)
-                // We expect up to 300 points
-
-                const labels = history.map(row => {
-                    // Robust timestamp parsing for SQL (space) or ISO (T)
-                    if (row.timestamp) {
-                        try {
-                            if (row.timestamp.includes('T')) {
-                                return row.timestamp.split('T')[1].split('.')[0];
-                            } else {
-                                return row.timestamp.split(' ')[1];
-                            }
-                        } catch (e) { return ""; }
-                    }
-                    return '';
-                });
-
-                const temps = history.map(row => row.temperature);
-                const hums = history.map(row => row.humidity);
-                const pwms = history.map(row => (row.pwm / 255.0) * 100.0); // Scale 0-255 to 0-100%
-
-                tempChart.data.labels = labels;
-                tempChart.data.datasets[0].data = temps;
-                tempChart.data.datasets[1].data = hums;
-                tempChart.data.datasets[2].data = pwms;
-
-                // Enable spanGaps for all
-                tempChart.data.datasets.forEach(ds => ds.spanGaps = true);
-
-                tempChart.update();
-
-            } catch (err) {
-                console.error("History Error", err);
-            }
-        }
-
-        async function sendCommand() {
-            const mode = modeToggle.checked ? "manual" : "auto";
-            let val = parseFloat(targetSlider.value);
-
-            // Construct JSON
-            const cmd = {
-                mode: mode
-            };
-
-            if (mode === 'manual') {
-                cmd.sub = currentSubMode.toLowerCase();
-                cmd.val = val;
-            }
-
-            try {
-                await fetch('/api/control', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(cmd)
-                });
-                log("CMD gesendet: " + mode, "tx");
-            } catch (e) {
-                log("Fehler beim Senden", "err");
-            }
-        }
-
-        // --- HELPERS ---
-        function setGauge(element, value, min, max) {
-            let v = Math.max(min, Math.min(max, value));
-            let percent = (v - min) / (max - min);
-            const offset = CIRCUMFERENCE - (percent * CIRCUMFERENCE);
-            element.style.strokeDashoffset = offset;
-
-            if (element.id === 'temp-meter') {
-                if (v < 20) element.style.stroke = '#00f3ff';      // Blue
-                else if (v <= 22) element.style.stroke = '#0aff0a'; // Green
-                else element.style.stroke = '#ff3d00';              // Red
-            }
-        }
-
-        function log(msg, type) {
-            const div = document.createElement('div');
-            div.className = `log-entry ${type}`;
-            div.textContent = `> ${msg}`;
-            logConsole.appendChild(div);
-            logConsole.scrollTop = logConsole.scrollHeight;
-        }
-
-        function toggleConnect() {
-            // No-op or maybe re-trigger check
-            log("Verbindung wird automatisch vom Server verwaltet.", "sys");
-        }
-
-        // --- INIT POLLING ---
-        setInterval(fetchLive, 1000); // 1s live data
-        setInterval(fetchHistory, 5000); // 5s chart update
-        fetchHistory(); // initial
-
+        fetchHistory(); // Einmalig beim Start ausführen
     </script>
 </body>
 
