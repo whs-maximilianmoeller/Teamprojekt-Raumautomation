@@ -1,11 +1,12 @@
-
 import threading
 import time
 import json
 import sqlite3
+import io
+import csv
 import serial
 import serial.tools.list_ports
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, Response
 from datetime import datetime
 
 # --- KONFIGURATION ---
@@ -33,6 +34,10 @@ latest_data = {
 
 serial_connection = None       # Das Serielle Verbindungsobjekt
 stop_event = threading.Event() # Event zum Stoppen des Hintergrund-Threads
+data_lock = threading.Lock()   # Lock für threadsicheren Zugriff auf latest_data
+
+# Maximale Anzahl an Datenbankeinträgen (verhindert unbegrenztes Wachstum)
+MAX_DB_EINTRAEGE = 10000
 
 # --- DATENBANK ---
 def init_db():
@@ -60,16 +65,26 @@ def init_db():
     conn.close()
 
 def log_data(temp, hum, pwm, mode, heater):
-    """Speichert eine neue Messung in der Datenbank."""
+    """Speichert eine neue Messung in der Datenbank und bereinigt alte Einträge."""
     try:
         conn = sqlite3.connect(DB_NAME)
         c = conn.cursor()
         c.execute("INSERT INTO data (temperature, humidity, pwm, mode, heater) VALUES (?, ?, ?, ?, ?)",
                   (temp, hum, pwm, mode, heater))
+
+        # Datenbank-Cleanup: Alte Einträge löschen, wenn Limit überschritten
+        # Verhindert, dass die DB-Datei unkontrolliert wächst
+        c.execute("SELECT COUNT(*) FROM data")
+        anzahl = c.fetchone()[0]
+        if anzahl > MAX_DB_EINTRAEGE:
+            c.execute("""DELETE FROM data WHERE id NOT IN
+                         (SELECT id FROM data ORDER BY id DESC LIMIT ?)""",
+                      (MAX_DB_EINTRAEGE,))
+
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"DB Error: {e}")
+        print(f"DB Fehler: {e}")
 
 # --- SERIELLER HINTERGRUND-WORKER ---
 def serial_worker():
@@ -90,14 +105,16 @@ def serial_worker():
                     print(f"Connecting to {ports[0]}...")
                     serial_connection = serial.Serial(ports[0], SERIAL_BAUDRATE, timeout=1)
                     time.sleep(2) # Warten auf Arduino-Reset
-                    latest_data["connected"] = True
+                    with data_lock:
+                        latest_data["connected"] = True
                     print("Connected!")
                 except Exception as e:
                     print(f"Connection failed: {e}")
                     time.sleep(2)
             else:
-                # print("No ports found, waiting...")
-                latest_data["connected"] = False
+                # Kein Arduino gefunden, weiter warten
+                with data_lock:
+                    latest_data["connected"] = False
                 time.sleep(2)
             continue
         
@@ -111,10 +128,11 @@ def serial_worker():
                 try:
                     # JSON parsen
                     data = json.loads(line)
-                    # Globalen Status aktualisieren
-                    latest_data.update(data)
-                    latest_data["timestamp"] = datetime.now().isoformat()
-                    latest_data["connected"] = True
+                    # Globalen Status threadsicher aktualisieren
+                    with data_lock:
+                        latest_data.update(data)
+                        latest_data["timestamp"] = datetime.now().isoformat()
+                        latest_data["connected"] = True
                     
                     # In die Datenbank loggen (nur wenn gültige Messwerte dabei sind)
                     if "temp" in data and "hum" in data:
@@ -132,7 +150,8 @@ def serial_worker():
             if serial_connection:
                 serial_connection.close()
             serial_connection = None
-            latest_data["connected"] = False
+            with data_lock:
+                latest_data["connected"] = False
             
     if serial_connection:
         serial_connection.close()
@@ -147,7 +166,9 @@ def serve_index():
 @app.route('/api/live', methods=['GET'])
 def get_live():
     """API-Endpunkt für das Frontend, um die aktuellen Live-Daten zu holen."""
-    return jsonify(latest_data)
+    with data_lock:
+        snapshot = dict(latest_data)  # Kopie erstellen für threadsicheren Zugriff
+    return jsonify(snapshot)
 
 @app.route('/api/history', methods=['GET'])
 def get_history():
@@ -169,15 +190,42 @@ def send_control():
     """API-Endpunkt, um Befehle vom Frontend an den Arduino zu senden."""
     global serial_connection
     if serial_connection and serial_connection.is_open:
-        cmd = request.json # JSON-Payload vom Frontend
-        cmd_str = json.dumps(cmd) + "\n" # Als JSON-String mit Zeilenumbruch an Arduino senden
+        cmd = request.json  # JSON-Payload vom Frontend
+        cmd_str = json.dumps(cmd) + "\n"
         try:
             serial_connection.write(cmd_str.encode('utf-8'))
             return jsonify({"status": "sent", "cmd": cmd})
         except Exception as e:
             return jsonify({"error": str(e)}), 500
     else:
-        return jsonify({"error": "Not connected to Arduino"}), 503
+        return jsonify({"error": "Keine Verbindung zum Arduino"}), 503
+
+@app.route('/api/export', methods=['GET'])
+def export_csv():
+    """Exportiert alle Messdaten als CSV-Datei (für Versuchsreihen-Auswertung)."""
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT timestamp, temperature, humidity, pwm, mode, heater FROM data ORDER BY id ASC")
+    rows = c.fetchall()
+    conn.close()
+
+    # CSV im Speicher erzeugen
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=';')
+    # Kopfzeile schreiben
+    writer.writerow(["Zeitstempel", "Temperatur_C", "Feuchtigkeit_Prozent",
+                     "Luefter_PWM", "Modus", "Heizung"])
+    for row in rows:
+        writer.writerow([row["timestamp"], row["temperature"], row["humidity"],
+                         row["pwm"], row["mode"], row["heater"]])
+
+    # Als Download-Datei zurückgeben
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=messdaten_export.csv"}
+    )
 
 if __name__ == '__main__':
     init_db() # Datenbank initialisieren

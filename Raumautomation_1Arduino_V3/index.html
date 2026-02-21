@@ -486,7 +486,10 @@
 
     <header>
         <h1>.WHS <span>RAUMAUTOMATION</span></h1>
-        <button id="connect-btn" onclick="toggleConnect()">UNKNOWN DEVICE</button>
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <button id="export-btn" onclick="exportCSV()" style="background: transparent; color: var(--neon-green); border: 2px solid var(--neon-green); padding: 10px 20px; font-family: 'Orbitron', sans-serif; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 1px; transition: all 0.3s; box-shadow: 0 0 10px rgba(10, 255, 10, 0.1);">EXPORT CSV</button>
+            <button id="connect-btn" onclick="toggleConnect()">UNKNOWN DEVICE</button>
+        </div>
     </header>
 
     <main>
@@ -561,8 +564,8 @@
                 </div>
 
                 <span class="label" id="target-label" style="margin-top: 15px;">OUTPUT POWER</span>
-                <input type="range" id="target-slider" min="0" max="255" value="0">
-                <div class="value-display"><span id="target-val">0</span> <span id="target-unit">/ 255</span></div>
+                <input type="range" id="target-slider" min="0" max="100" value="0">
+                <div class="value-display"><span id="target-val">0</span> <span id="target-unit">%</span></div>
             </div>
 
             <div class="control-group">
@@ -773,7 +776,7 @@
                 targetUnitDisplay.textContent = "%";
             } else if (mode === 'TEMP') {
                 targetLabel.textContent = "ZIEL TEMPERATUR";
-                targetSlider.min = 15; targetSlider.max = 35; step = 0.5;
+                targetSlider.min = 15; targetSlider.max = 35; targetSlider.step = 0.5;
                 targetSlider.value = 25;
                 targetUnitDisplay.textContent = "°C";
             } else if (mode === 'HUM') {
@@ -982,6 +985,16 @@
             } catch (e) {
                 log("Fehler beim Senden", "err");
             }
+        }
+
+        /**
+         * exportCSV()
+         * Lädt die Messdaten als CSV-Datei herunter (für Versuchsreihen-Auswertung).
+         * Ruft den Server-Endpunkt /api/export auf und löst einen Download aus.
+         */
+        function exportCSV() {
+            window.location.href = '/api/export';
+            log("CSV-Export gestartet", "tx");
         }
 
         // --- STARTUP ---
