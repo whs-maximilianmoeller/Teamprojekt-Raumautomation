@@ -30,6 +30,10 @@ const int HEATER_PIN = 8; // Das Heizungs-Relais hängt an Pin 8 (An/Aus)
 const long INTERVAL =
     2000; // Zeitintervall für die Regelung: 2000 Millisekunden = 2 Sekunden
 
+// Schwellenwerte für die Zweipunktregelung (konfigurierbar über Serial)
+float tempLow = 20.0;  // Unterer Schwellenwert: darunter wird geheizt
+float tempHigh = 22.0; // Oberer Schwellenwert: darüber wird gekühlt
+
 // --- Globale Variablen ---
 Adafruit_AM2315 am2315; // Instanz des Sensor-Objekts
 unsigned long previousMillis =
@@ -52,6 +56,15 @@ int heaterStatus = 0; // Zustand der Heizung: 0 = Aus, 1 = An
 String statusText =
     "Ideal"; // Textueller Status für das Dashboard: "Heizen", "Ideal", "Kühlen"
 
+// Hysterese: Speichert den letzten Regelzustand für das Totband
+String lastAutoAction =
+    "Ideal"; // Vorheriger Auto-Zustand: "Heizen", "Kühlen" oder "Ideal"
+
+// Sensor-Überwachung: Erkennt ausgefallene Sensoren
+bool sensorOk = true;             // true = Sensor liefert gültige Daten
+int sensorFehlerZaehler = 0;      // Zählt aufeinanderfolgende Lesefehler
+const int MAX_SENSOR_FEHLER = 5;  // Nach 5 Fehlern: Sicherheitsabschaltung
+
 // Zielwerte für die Regelung (können über das Dashboard geändert werden)
 float targetTemp = 25.0; // Standard Ziel-Temperatur
 float targetHum = 60.0;  // Standard Ziel-Feuchtigkeit
@@ -60,8 +73,8 @@ int manualTargetPwm = 0; // Manuell gesetzter PWM Wert (wenn Modus = PWM)
 // JSON Buffer für die serielle Kommunikation
 // docOut: Zum Erstellen der JSON-Nachricht, die an den PC gesendet wird.
 // docIn:  Zum Speichern der empfangenen JSON-Befehle vom PC.
-StaticJsonDocument<300> docOut;
-StaticJsonDocument<300> docIn;
+StaticJsonDocument<512> docOut;
+StaticJsonDocument<512> docIn;
 
 /**
  * setup()
@@ -83,7 +96,8 @@ void setup() {
   delay(1000); // Kurze Wartezeit, damit sich Sensoren stabilisieren können
 
   // Versuch, den Sensor zu starten
-  if (!am2315.begin()) {
+  sensorOk = am2315.begin();
+  if (!sensorOk) {
     // Falls der Sensor nicht gefunden wird, sende eine Fehlermeldung per JSON
     Serial.println("{\"error\": \"Sensor AM2315 nicht gefunden!\"}");
   }
@@ -110,9 +124,22 @@ void loop() {
     // Sensor auslesen: Temperatur und Feuchtigkeit holen
     // Die Funktion gibt true zurück, wenn das Lesen erfolgreich war.
     if (am2315.readTemperatureAndHumidity(&temp, &hum)) {
+      sensorFehlerZaehler = 0; // Erfolgreich gelesen -> Fehlerzähler zurücksetzen
+      sensorOk = true;
       // Wenn wir gültige Werte haben, berechne die neue
       // Lüfter/Heizungs-Einstellung
       controlFan();
+    } else {
+      // Sensor-Lesefehler: Zähler erhöhen
+      sensorFehlerZaehler++;
+      if (sensorFehlerZaehler >= MAX_SENSOR_FEHLER) {
+        // Zu viele Fehler hintereinander -> Sicherheitsabschaltung
+        // Alle Aktoren aus, um unkontrolliertes Heizen/Kühlen zu verhindern
+        heaterStatus = 0;
+        currentPwm = 0;
+        statusText = "Sensorfehler";
+        sensorOk = false;
+      }
     }
 
     // Die berechneten Werte auf die Hardware anwenden
@@ -135,29 +162,43 @@ void loop() {
 void controlFan() {
   if (currentMode == "Auto") {
     // --- Automatik-Modus ---
-    // Implementiert eine Zweipunktregelung mit "Fenster" (Hysterese/Totzone)
-    // für die Temperatur.
+    // Zweipunktregelung mit echter Hysterese:
+    // Im Totband (tempLow bis tempHigh) wird der vorherige Zustand beibehalten,
+    // statt immer alles abzuschalten. Das verhindert ständiges Pendeln.
 
-    // Fall A: Zu Kalt (Temperatur unter 20.0°C) -> Heizen notwendig.
-    if (temp < 20.0) {
-      heaterStatus = 1; // Heizung einschalten
-      currentPwm =
-          255; // Lüfter auf 100%, um die warme Luft schnell zu verteilen
-      statusText = "Heizen"; // Status-Text aktualisieren
+    // Fall A: Zu Kalt (unter unterem Schwellenwert) -> Heizen
+    if (temp < tempLow) {
+      heaterStatus = 1;        // Heizung einschalten
+      currentPwm = 255;        // Lüfter auf 100%, um warme Luft zu verteilen
+      statusText = "Heizen";
+      lastAutoAction = "Heizen"; // Zustand merken für Hysterese
     }
-    // Fall B: Idealbereich (Temperatur zwischen 20.0°C und 22.0°C)
-    // Hier tun wir nichts (= Totzone), um ständiges An/Ausschalten zu
-    // vermeiden.
-    else if (temp >= 20.0 && temp <= 22.0) {
-      heaterStatus = 0;     // Heizung aus
-      currentPwm = 0;       // Lüfter aus (Ruhe)
-      statusText = "Ideal"; // Status-Text aktualisieren
+    // Fall B: Zu Warm (über oberem Schwellenwert) -> Kühlen
+    else if (temp > tempHigh) {
+      heaterStatus = 0;         // Heizung aus
+      currentPwm = 255;         // Lüfter auf 100% zur Kühlung
+      statusText = "Kühlen";
+      lastAutoAction = "Kühlen"; // Zustand merken für Hysterese
     }
-    // Fall C: Zu Warm (Temperatur über 22.0°C) -> Kühlen notwendig.
-    else {                   // temp > 22.0
-      heaterStatus = 0;      // Heizung aus
-      currentPwm = 255;      // Lüfter auf 100% zur Kühlung / Frischluftzufuhr
-      statusText = "Kühlen"; // Status-Text aktualisieren
+    // Fall C: Totband (zwischen den Schwellenwerten)
+    // Echte Hysterese: Vorherigen Zustand beibehalten
+    else {
+      if (lastAutoAction == "Heizen") {
+        // Kam von unten -> weiter heizen bis oberer Schwellenwert erreicht
+        heaterStatus = 1;
+        currentPwm = 255;
+        statusText = "Heizen";
+      } else if (lastAutoAction == "Kühlen") {
+        // Kam von oben -> weiter kühlen bis unterer Schwellenwert erreicht
+        heaterStatus = 0;
+        currentPwm = 255;
+        statusText = "Kühlen";
+      } else {
+        // Erststart oder unbekannter Zustand: nichts tun (Ruhe)
+        heaterStatus = 0;
+        currentPwm = 0;
+        statusText = "Ideal";
+      }
     }
   } else if (currentMode == "Manual") {
     // --- Manueller Modus ---
@@ -207,9 +248,10 @@ void controlFan() {
  * Erwartet JSON-Befehle, um Einstellungen zu ändern.
  *
  * Beispiele für Befehle:
- * {"mode":"auto"}                             -> Schaltet auf Auto-Modus
- * {"mode":"manual", "sub":"pwm", "val": 100}  -> Manuell, PWM auf 100 setzen
- * {"mode":"manual", "sub":"temp", "val": 24.5}-> Manuell, Ziel-Temp auf 24.5°C
+ * {"mode":"auto"}                                -> Schaltet auf Auto-Modus
+ * {"mode":"manual", "sub":"pwm", "val": 100}     -> Manuell, PWM auf 100
+ * {"mode":"manual", "sub":"temp", "val": 24.5}   -> Manuell, Ziel-Temp 24.5°C
+ * {"thresholds": {"low": 19.0, "high": 23.0}}    -> Schwellenwerte ändern
  */
 void checkSerialInput() {
   if (Serial.available() > 0) { // Prüfen, ob Daten da sind
@@ -242,13 +284,14 @@ void checkSerialInput() {
 
             float val = docIn["val"]; // Den Wert auslesen
 
-            // Wert der entsprechenden Variable zuweisen
+            // Eingabe-Validierung: Werte auf gültige Bereiche begrenzen,
+            // um fehlerhafte oder böswillige Eingaben abzufangen
             if (manualSubMode == "PWM")
-              manualTargetPwm = (int)val;
+              manualTargetPwm = constrain((int)val, 0, 255);
             else if (manualSubMode == "TEMP")
-              targetTemp = val;
+              targetTemp = constrain(val, 15.0, 35.0);
             else if (manualSubMode == "HUM")
-              targetHum = val;
+              targetHum = constrain(val, 30.0, 80.0);
 
             // Sofort ein Update auslösen, damit sich das System "schnell"
             // anfühlt
@@ -257,6 +300,19 @@ void checkSerialInput() {
             digitalWrite(HEATER_PIN, heaterStatus ? HIGH : LOW);
           }
         }
+      }
+
+      // Schwellenwerte zur Laufzeit ändern (für Versuchsreihen)
+      // Befehl: {"thresholds": {"low": 19.0, "high": 23.0}}
+      if (docIn.containsKey("thresholds")) {
+        JsonObject th = docIn["thresholds"];
+        if (th.containsKey("low"))
+          tempLow = constrain(th["low"].as<float>(), 15.0, 30.0);
+        if (th.containsKey("high"))
+          tempHigh = constrain(th["high"].as<float>(), 18.0, 35.0);
+        // Sicherstellen: unterer Schwellenwert immer kleiner als oberer
+        if (tempLow >= tempHigh)
+          tempHigh = tempLow + 1.0;
       }
     }
   }
@@ -276,9 +332,12 @@ void sendStatus() {
   docOut["pwm"] = currentPwm;   // Aktuelle Lüftergeschwindigkeit
   docOut["mode"] = currentMode; // Aktueller Modus
 
-  // Neue Felder für Heizung und Text-Status
-  docOut["heater"] = heaterStatus; // 1 = Heizung an, 0 = aus
-  docOut["status"] = statusText;   // Text z.B. "Heizen"
+  // Felder für Heizung, Status und Sensor-Zustand
+  docOut["heater"] = heaterStatus;   // 1 = Heizung an, 0 = aus
+  docOut["status"] = statusText;     // Text z.B. "Heizen", "Kühlen", "Sensorfehler"
+  docOut["sensorOk"] = sensorOk ? 1 : 0; // 1 = Sensor OK, 0 = Sensorfehler
+  docOut["tempLow"] = tempLow;       // Aktueller unterer Schwellenwert
+  docOut["tempHigh"] = tempHigh;     // Aktueller oberer Schwellenwert
 
   // Wenn wir im manuellen Modus sind, senden wir auch die Zielwerte mit,
   // damit das Dashboard weiß, was eingestellt ist.

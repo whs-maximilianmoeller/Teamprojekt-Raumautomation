@@ -1,0 +1,12 @@
+# macOS Systemdateien
+.DS_Store
+
+# SQLite Datenbankdateien (werden zur Laufzeit erzeugt)
+*.db
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# Claude Code Arbeitsverzeichnisse
+.claude/
